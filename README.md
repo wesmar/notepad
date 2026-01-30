@@ -1,5 +1,7 @@
 # Notepad: Win32 API Implementation (x86/x64)
 
+![NOTEPAD](images/notepad.jpg)
+
 ## Abstract
 
 Notepad is a bare-metal implementation of a text editor for the Microsoft Windows operating system, written entirely in Macro Assembler (MASM). Unlike standard software development involving high-level abstractions (C#, C++, Python), this project interacts directly with the Win32 API and the CPU registers, bypassing the C Runtime (CRT) entirely.
