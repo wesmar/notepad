@@ -1,9 +1,14 @@
-# Notepad: Win32 API Implementation (x86/x64)
+# Notepad: Win32 API Implementation (x86/x64/ARM64)
 
 ![NOTEPAD](images/notepad.jpg)
 
 <details open>
-<summary><strong>[30.08.2026] New: Shift+Minimise hides the window to the notification area</strong></summary>
+<summary><strong>[30.08.2026] New: native ARM64 build, and Shift+Minimise hides the window to the notification area</strong></summary>
+
+**There is now a third binary, `Notepad_arm64.exe`, built for AArch64 with
+`armasm64`.** It is native code, not emulation — Windows on ARM runs the x64
+build through its translation layer, and this one skips that entirely. Same
+editor, same features, third calling convention.
 
 Hold **Shift** and press **Minimise**, and the window leaves the task bar for
 the notification area instead of shrinking into it. Double-click the icon to
@@ -31,9 +36,9 @@ The icon is `IDI_APPLICATION`, taken from the system. The resource script
 carries a version block and a manifest but no icon of its own, and inventing
 one would cost bytes for nothing.
 
-Implemented in `x86/tray.asm` and `x64/tray.asm` - same behaviour in both,
-differing only in the calling convention and in the size of `NOTIFYICONDATAW`
-(152 bytes in 32-bit, 168 in 64-bit).
+Implemented in `x86/tray.asm`, `x64/tray.asm` and `arm64/tray.asm` - same
+behaviour in all three, differing only in the calling convention and in the size
+of `NOTIFYICONDATAW` (152 bytes in 32-bit, 168 in 64-bit).
 
 </details>
 
@@ -55,7 +60,7 @@ Contains both x86 and x64 executables ready to run on Windows.
 
 | Component | Specification | Notes |
 |-----------|---------------|-------|
-| Assembler | ml.exe (x86) / ml64.exe (x64) | Microsoft Macro Assembler |
+| Assembler | ml.exe (x86) / ml64.exe (x64) / armasm64.exe (ARM64) | Microsoft Macro Assembler, and the ARM64 assembler for the third target |
 | Linker | link.exe | Microsoft Incremental Linker |
 | Subsystem | WINDOWS | Graphical User Interface (GUI) |
 | Entry Point | start | Custom entry, no main() wrapper |
@@ -346,7 +351,8 @@ This project is not merely a tool, but a pedagogical instrument for:
 notepad/
 ├── bin/                      # Compiled executables
 │   ├── Notepad_x86.exe       # 32-bit executable (~21 KB)
-│   └── Notepad_x64.exe       # 64-bit executable (~24 KB)
+│   ├── Notepad_x64.exe       # 64-bit executable (~24 KB)
+│   └── Notepad_arm64.exe     # native ARM64 executable (~19 KB)
 ├── x86/                      # 32-bit source files
 │   ├── main.asm              # Entry point, WinMain, WndProc
 │   ├── file.asm              # File operations (New, Open, Save, Print)
@@ -367,6 +373,14 @@ notepad/
 │   ├── proto.inc             # Function prototypes (EXTERN declarations)
 │   ├── notepad.rc            # Resource script
 │   └── notepad.manifest      # Application manifest
+├── arm64/                    # native ARM64 source files (armasm64 syntax)
+│   ├── main.asm              # Entry point, WinMain, WndProc (AAPCS64)
+│   ├── file.asm              # File operations (AAPCS64)
+│   ├── edit.asm              # Edit functions (AAPCS64)
+│   ├── theme.asm             # Dark mode, Mica, DPI, owner-drawn status bar
+│   ├── tray.asm              # Shift+Minimise to the notification area
+│   ├── constants.inc         # EQU constants and hand-written struct offsets
+│   └── globals.inc           # IMPORT declarations for the shared globals
 ├── build.ps1                 # Automated build pipeline
 ├── LICENSE.md                # MIT License
 └── README.md                 # Documentation

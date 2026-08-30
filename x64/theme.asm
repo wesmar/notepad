@@ -337,6 +337,15 @@ ThemeApplyEditor PROC
     lea r9, themeFmt
     call SendMessage
 
+    ; WM_SETFONT belongs inside the silenced region too. Handing a RichEdit
+    ; a new font makes it reflow, which raises EN_CHANGE and sets the modify
+    ; flag exactly like a character format change does.
+    mov rcx, hEdit
+    mov edx, WM_SETFONT
+    mov r8, hFont
+    mov r9d, TRUE
+    call SendMessage
+
     mov rcx, hEdit
     mov edx, EM_SETMODIFY
     mov r8d, wasModified
@@ -698,14 +707,10 @@ ThemeSyncFont PROC
     mov eax, dpi
     mov g_fontDpi, eax
 
-    mov rax, hEdit
-    test rax, rax
-    jz @@Done
-    mov rcx, hEdit
-    mov edx, WM_SETFONT
-    mov r8, hFont
-    mov r9d, TRUE
-    call SendMessage
+    ; The new font is deliberately not handed to the control here. ThemeApply
+    ; calls ThemeApplyEditor immediately after this, and that does it with
+    ; EN_CHANGE silenced - sending WM_SETFONT from here would raise the
+    ; notification unguarded and mark an untouched document as edited.
 
 @@Done:
     mov rsp, rbp
@@ -744,11 +749,10 @@ ThemeOnDpiChanged PROC
     call CreateEditorFont
     mov eax, newDpi
     mov g_fontDpi, eax            ; keep ThemeSyncFont from redoing this
-    mov rcx, hEdit
-    mov edx, WM_SETFONT
-    mov r8, hFont
-    mov r9d, TRUE
-    call SendMessage
+
+    ; Through ThemeApplyEditor, so the font change travels with EN_CHANGE
+    ; silenced and a DPI change cannot mark the document as edited.
+    call ThemeApplyEditor
 
     ; Unpack the suggested rectangle while a register still points at it
     mov rax, pRect

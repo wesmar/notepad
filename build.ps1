@@ -1,8 +1,8 @@
 #=============================================================================
-# BUILD SCRIPT FOR NOTEPAD x86 AND x64
+# BUILD SCRIPT FOR NOTEPAD x86, x64 AND ARM64
 #=============================================================================
 # This PowerShell script automates the build process for both 32-bit and 64-bit
-# versions of the Notepad application.
+# versions of the Notepad application, including native Windows on ARM.
 #
 # BUILD PROCESS OVERVIEW:
 # 1. Resource Compilation (rc.exe) - Compiles .rc files into .res binary resources
@@ -16,10 +16,11 @@
 # OUTPUT:
 # - bin\Notepad_x86.exe (32-bit)
 # - bin\Notepad_x64.exe (64-bit)
+# - bin\Notepad_arm64.exe (native ARM64)
 #=============================================================================
 
 Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "Building Notepad x86 and x64" -ForegroundColor Cyan
+Write-Host "Building Notepad x86, x64 and ARM64" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -70,6 +71,12 @@ $ML64   = "$VSBASE\x64\ml64.exe"    # 64-bit assembler
 $LINK64 = "$VSBASE\x64\link.exe"    # Linker (x64 host)
 $ML32   = "$VSBASE\x86\ml.exe"      # 32-bit assembler
 $LINK32 = "$VSBASE\x86\link.exe"    # Linker (x86 host)
+$ARMASM64 = "$VSBASE\arm64\armasm64.exe"
+$LINKARM64 = "$VSBASE\arm64\link.exe"
+if (-not (Test-Path $ARMASM64)) {
+    Write-Host "ERROR: ARM64 build tools are not installed in this MSVC toolset." -ForegroundColor Red
+    exit 1
+}
 
 # --- Windows SDK ---
 # rc.exe = Resource Compiler - compiles .rc resource scripts
@@ -107,11 +114,13 @@ $LIBPATH64_UM   = "$SDKBASE\um\x64"
 $LIBPATH64_UCRT = "$SDKBASE\ucrt\x64"
 $LIBPATH32_UM   = "$SDKBASE\um\x86"
 $LIBPATH32_UCRT = "$SDKBASE\ucrt\x86"
+$LIBPATHARM64_UM   = "$SDKBASE\um\arm64"
+$LIBPATHARM64_UCRT = "$SDKBASE\ucrt\arm64"
 
 #=============================================================================
 # BUILD x86 (32-bit) VERSION
 #=============================================================================
-Write-Host "[1/2] Building x86 version..." -ForegroundColor Yellow
+Write-Host "[1/3] Building x86 version..." -ForegroundColor Yellow
 Push-Location x86  # Change to x86 directory
 
 # Set include paths for resource compiler (needed for windows.h, etc.)
@@ -204,7 +213,7 @@ Pop-Location  # Return to original directory
 #=============================================================================
 # BUILD x64 (64-bit) VERSION
 #=============================================================================
-Write-Host "[2/2] Building x64 version..." -ForegroundColor Yellow
+Write-Host "[2/3] Building x64 version..." -ForegroundColor Yellow
 Push-Location x64  # Change to x64 directory
 
 # Set include paths for resource compiler
@@ -269,6 +278,40 @@ Write-Host "[x64] Build successful!" -ForegroundColor Green
 Pop-Location  # Return to original directory
 
 #=============================================================================
+# BUILD ARM64 (native Windows on ARM) VERSION
+#=============================================================================
+Write-Host "[3/3] Building ARM64 version..." -ForegroundColor Yellow
+Push-Location arm64
+
+$env:INCLUDE = "$SDKINCLUDE\um;$SDKINCLUDE\shared;$SDKINCLUDE\ucrt"
+Write-Host "  - Compiling resources..." -ForegroundColor Cyan
+& $RC /c65001 /fo notepad.res ..\x64\notepad.rc
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: ARM64 resources failed!" -ForegroundColor Red; exit 1 }
+
+$arm64Files = @("main", "file", "edit", "theme", "tray")
+foreach ($module in $arm64Files) {
+    Write-Host "  - Assembling $module.asm..." -ForegroundColor Cyan
+    & $ARMASM64 -nologo -g -i . "$module.asm" "$module.obj"
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: ARM64 assembly failed!" -ForegroundColor Red; exit 1 }
+}
+
+Write-Host "  - Linking..." -ForegroundColor Cyan
+& $LINKARM64 main.obj file.obj edit.obj theme.obj tray.obj notepad.res `
+    /machine:arm64 `
+    /subsystem:windows `
+    /entry:start `
+    /out:Notepad_arm64.exe `
+    /MANIFEST:EMBED `
+    /MANIFESTINPUT:..\x64\notepad.manifest `
+    "/LIBPATH:$LIBPATHARM64_UM" `
+    "/LIBPATH:$LIBPATHARM64_UCRT" `
+    kernel32.lib user32.lib gdi32.lib comdlg32.lib shell32.lib shlwapi.lib comctl32.lib dwmapi.lib uxtheme.lib advapi32.lib
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: ARM64 linking failed!" -ForegroundColor Red; exit 1 }
+
+Write-Host "[ARM64] Build successful!" -ForegroundColor Green
+Pop-Location
+
+#=============================================================================
 # POST-BUILD: Move Binaries and Clean Up
 #=============================================================================
 Write-Host ""
@@ -280,6 +323,7 @@ if (!(Test-Path "bin")) { New-Item -ItemType Directory -Path "bin" | Out-Null }
 # Move compiled executables to bin folder
 Move-Item -Path "x86\Notepad_x86.exe" -Destination "bin\Notepad_x86.exe" -Force
 Move-Item -Path "x64\Notepad_x64.exe" -Destination "bin\Notepad_x64.exe" -Force
+Move-Item -Path "arm64\Notepad_arm64.exe" -Destination "bin\Notepad_arm64.exe" -Force
 
 #-----------------------------------------------------------------------------
 # Clean up intermediate files
@@ -292,6 +336,8 @@ Remove-Item -Path "x86\*.obj" -ErrorAction SilentlyContinue
 Remove-Item -Path "x86\*.res" -ErrorAction SilentlyContinue
 Remove-Item -Path "x64\*.obj" -ErrorAction SilentlyContinue
 Remove-Item -Path "x64\*.res" -ErrorAction SilentlyContinue
+Remove-Item -Path "arm64\*.obj" -ErrorAction SilentlyContinue
+Remove-Item -Path "arm64\*.res" -ErrorAction SilentlyContinue
 
 #=============================================================================
 # BUILD COMPLETE
@@ -303,4 +349,5 @@ Write-Host "============================================" -ForegroundColor Green
 Write-Host "Binary locations:"
 Write-Host "  - bin\Notepad_x86.exe (x86)"
 Write-Host "  - bin\Notepad_x64.exe (x64)"
+Write-Host "  - bin\Notepad_arm64.exe (ARM64 native)"
 Write-Host "============================================" -ForegroundColor Green

@@ -357,9 +357,10 @@ ThemeSyncFont proc
         invoke CreateEditorFont, dpi
         mov eax, dpi
         mov g_fontDpi, eax
-        .if hEdit != 0
-            invoke SendMessage, hEdit, WM_SETFONT, hFont, TRUE
-        .endif
+    ; The new font is deliberately not handed to the control here. ThemeApply
+    ; calls ThemeApplyEditor immediately after this, and that does it with
+    ; EN_CHANGE silenced - sending WM_SETFONT from here would raise the
+    ; notification unguarded and mark an untouched document as edited.
     .endif
     ret
 ThemeSyncFont endp
@@ -411,6 +412,11 @@ ThemeApplyEditor proc
         mov cf.crTextColor, THEME_LIGHT_TEXT
     .endif
     invoke SendMessage, hEdit, EM_SETCHARFORMAT, SCF_ALL, addr cf
+
+    ; WM_SETFONT belongs inside the silenced region too. Handing a RichEdit
+    ; a new font makes it reflow, which raises EN_CHANGE and sets the modify
+    ; flag exactly like a character format change does.
+    invoke SendMessage, hEdit, WM_SETFONT, hFont, TRUE
 
     invoke SendMessage, hEdit, EM_SETMODIFY, wasModified, 0
     invoke SendMessage, hEdit, EM_SETEVENTMASK, 0, oldMask
@@ -530,7 +536,10 @@ ThemeOnDpiChanged proc wp:DWORD, lp:DWORD
     invoke CreateEditorFont, newDpi
     mov eax, newDpi
     mov g_fontDpi, eax              ; keep ThemeSyncFont from redoing this
-    invoke SendMessage, hEdit, WM_SETFONT, hFont, TRUE
+
+    ; Through ThemeApplyEditor, so the font change travels with EN_CHANGE
+    ; silenced and a DPI change cannot mark the document as edited.
+    invoke ThemeApplyEditor
 
     .if lp != 0
         mov edx, lp
