@@ -2,7 +2,7 @@
 
 ![NOTEPAD](images/notepad.jpg)
 
-<details open>
+<details>
 <summary><strong>[30.08.2026] New: native ARM64 build, and Shift+Minimise hides the window to the notification area</strong></summary>
 
 **There is now a third binary, `Notepad_arm64.exe`, built for AArch64 with
@@ -117,9 +117,11 @@ MessageLoop:
     jmp     MessageLoop
 ```
 
-### 2. Dual-Architecture Logic (x86 vs x64)
+### 2. Tri-Architecture Logic (x86, x64, ARM64)
 
-The codebase highlights critical differences in assembly programming between 32-bit and 64-bit modes.
+The codebase highlights critical differences in assembly programming between the
+three targets. The first two share an assembler and differ in calling
+convention; the third differs in both.
 
 #### x86 (32-bit Protected Mode)
 
@@ -138,6 +140,29 @@ The codebase highlights critical differences in assembly programming between 32-
 - **Stack Alignment**: The stack pointer (RSP) must be aligned to a 16-byte boundary before calling any Windows API function.
 - **RIP-Relative Addressing**: Data is accessed relative to the current instruction pointer to support position-independent code (PIC).
 - **Handles**: All handles and pointers are 64-bit (QWORD).
+
+#### ARM64 (AArch64)
+
+- **Assembler**: `armasm64.exe`, and this is the part that surprises people
+  coming from MASM. It is a different assembler, not the same one with different
+  mnemonics: `AREA` instead of segment directives, `DCB`/`DCD`/`DCQ` instead of
+  `db`/`dd`/`dq`, `EXPORT`/`IMPORT` instead of `PUBLIC`/`EXTERN`, and no `STRUCT`
+  at all - every structure field is a hand-written `EQU` offset. It is also not
+  GNU `as`: `.section`, `.global` and `.quad` belong to a different toolchain
+  and will not assemble here.
+- **Calling Convention**: AAPCS64. First eight integer arguments in X0 - X7,
+  further arguments on the stack. **No shadow space** - the 32 bytes an x64
+  caller must reserve have no counterpart here.
+- **Return Address**: in the link register X30, not pushed by the call. A leaf
+  function need not touch the stack at all; anything that calls onward must save
+  X30 itself, which is why every non-leaf procedure opens with
+  `STP x29, x30, [sp, #-16]!`.
+- **Stack Alignment**: SP must be 16-byte aligned at every call, and the
+  hardware enforces it rather than merely expecting it.
+- **Callee-saved**: X19 - X28. Values that must survive a Win32 call live there.
+- **Addressing**: `ADRP` plus `ADD` forms a 4 KB-page-relative address and its
+  low 12 bits. The pair is one address computation - applying the second half
+  twice is a silent memory-corruption bug rather than an assembly error.
 
 ### 3. Memory Management Implementation
 
