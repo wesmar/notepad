@@ -77,6 +77,11 @@ CreateEdit:
 
     invoke SendMessage, hEdit, WM_SETTEXT, 0, txt  ; Restore text content
 
+    ; The control above is a brand new window with default colours, so the
+    ; theme has to be laid on again - otherwise toggling word wrap drops the
+    ; editor back to white while the rest of the frame stays dark.
+    invoke ThemeApplyEditor
+
     invoke SendMessage, hEdit, EM_SETMODIFY, modified, 0  ; Restore modified flag
     invoke SetFocus, hEdit              ; Set focus to editor
 
@@ -128,6 +133,7 @@ EditFindNext proc
     LOCAL ft:FINDTEXTEX                 ; Find text structure for EM_FINDTEXTEX
     LOCAL flags:DWORD                   ; Search flags
     LOCAL textLen:DWORD                 ; Text length (unused)
+    LOCAL cr:CHARRANGE                  ; Current selection range
 
     mov eax, offset FindBuffer          ; Get search buffer pointer
     mov ax, [eax]                       ; Load first character (WCHAR)
@@ -155,15 +161,15 @@ SetupRange:
     test ecx, FR_DOWN                   ; Search forward?
     jz SearchUp                         ; No, set up backward search
 
-    invoke SendMessage, hEdit, EM_GETSEL, 0, 0  ; Get current selection
-    shr eax, 16                         ; HIWORD = selection end
+    invoke SendMessage, hEdit, EM_EXGETSEL, 0, addr cr  ; Get current selection
+    mov eax, cr.cpMax                   ; Selection end
     mov ft.chrg.cpMin, eax              ; Start searching from selection end
     mov ft.chrg.cpMax, -1               ; -1 = search to end of text
     jmp DoSearch
 
 SearchUp:
-    invoke SendMessage, hEdit, EM_GETSEL, 0, 0  ; Get current selection
-    and eax, 0FFFFh                     ; LOWORD = selection start
+    invoke SendMessage, hEdit, EM_EXGETSEL, 0, addr cr  ; Get current selection
+    mov eax, cr.cpMin                   ; Selection start
     mov ft.chrg.cpMin, eax              ; Start searching from selection start
     mov ft.chrg.cpMax, 0                ; Search to beginning
 
@@ -432,6 +438,7 @@ UpdateStatusBar proc uses esi
     LOCAL hHeap:DWORD                   ; Process heap handle
     LOCAL i:DWORD                       ; Loop counter
     LOCAL inWord:DWORD                  ; Inside word flag
+    LOCAL cr:CHARRANGE                  ; Current selection range
 
     .if StatusBarVisible == 0           ; Status bar hidden?
         ret                             ; Nothing to do
@@ -443,8 +450,8 @@ UpdateStatusBar proc uses esi
     invoke SendMessage, hEdit, EM_GETLINECOUNT, 0, 0  ; Get line count
     mov lineCount, eax
 
-    invoke SendMessage, hEdit, EM_GETSEL, 0, 0  ; Get selection
-    and eax, 0FFFFh                     ; LOWORD = selection start
+    invoke SendMessage, hEdit, EM_EXGETSEL, 0, addr cr  ; Get selection
+    mov eax, cr.cpMin                   ; Selection start
     mov charPos, eax                    ; Store cursor position
 
     invoke SendMessage, hEdit, EM_LINEFROMCHAR, charPos, 0  ; Get line from position
@@ -684,7 +691,9 @@ DoneLineCount:
     add eax, 2
     mov word ptr [eax], 0               ; Null terminator
 
-    invoke SendMessage, hStatusBar, SB_SETTEXT, 0, addr buffer  ; Set status bar text
+    ; Routed through the theme module: it copies the text somewhere that
+    ; outlives this frame and decides whether the part is owner-drawn.
+    invoke ThemeSetStatusText, addr buffer
 
     ret
 UpdateStatusBar endp
@@ -693,6 +702,7 @@ UpdateMenuState proc
     LOCAL canUndo:DWORD                 ; Can undo?
     LOCAL hasSelection:DWORD            ; Is text selected?
     LOCAL selStart:DWORD                ; Selection start
+    LOCAL cr:CHARRANGE                  ; Current selection range
 
     invoke GetMenu, hWnd                ; Get menu handle
     mov hMenu, eax
@@ -700,11 +710,9 @@ UpdateMenuState proc
     invoke SendMessage, hEdit, EM_CANUNDO, 0, 0  ; Check undo availability
     mov canUndo, eax
 
-    invoke SendMessage, hEdit, EM_GETSEL, 0, 0  ; Get selection
-    mov selStart, eax                   ; Store return value
-    and eax, 0FFFFh                     ; LOWORD = start
-    mov edx, selStart                   ; Get value again
-    shr edx, 16                         ; HIWORD = end
+    invoke SendMessage, hEdit, EM_EXGETSEL, 0, addr cr  ; Get selection
+    mov eax, cr.cpMin                   ; Start
+    mov edx, cr.cpMax                   ; End
     cmp eax, edx                        ; Start == End?
     je NoSelection                      ; Yes, no selection
     mov hasSelection, 1                 ; Has selection
@@ -735,6 +743,10 @@ CheckStates:
     .else
         invoke EnableMenuItem, hMenu, IDM_EDITPASTE, MF_GRAYED   ; Disable Paste
     .endif
+
+    ; Runs on WM_INITMENUPOPUP, so the Theme bullet is refreshed every time
+    ; the View menu is opened - including after Windows changed underneath us.
+    invoke ThemeUpdateMenu
 
     ret
 UpdateMenuState endp

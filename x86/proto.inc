@@ -28,6 +28,36 @@ IsDialogMessage TEXTEQU <IsDialogMessageW>
 ;-----------------------------------------------------------------------------
 WinMain proto :DWORD, :DWORD, :DWORD, :DWORD  ; hInstance, hPrevInstance, lpCmdLine, nCmdShow
 WndProc proto :DWORD, :DWORD, :DWORD, :DWORD  ; hwnd, uMsg, wParam, lParam
+;-----------------------------------------------------------------------------
+; Theme, DPI and owner-drawn status bar (theme.asm)
+;-----------------------------------------------------------------------------
+ThemeApply proto                ; Resolve the mode and repaint everything
+ThemeApplyEditor proto          ; Editor colours only - after the control is remade
+ThemeApplyDwm proto             ; Title bar colour and Mica backdrop
+ThemeResolve proto              ; Selected mode -> effective dark/light flag
+ThemeReadSystem proto           ; Read the Windows app theme setting
+ThemeEnsureSbBrush proto        ; Status bar brush for the current mode
+ThemeSetMode proto :DWORD       ; THEME_MODE_SYSTEM / _LIGHT / _DARK
+ThemeOnSettingChange proto      ; WM_SETTINGCHANGE arrived
+ThemeUpdateMenu proto           ; Put the bullet next to the mode in force
+ThemeGetDpi proto               ; DPI of the monitor the main window is on
+ThemeInitFont proto             ; First editor font, before the window exists
+ThemeSyncFont proto             ; Rebuild the font if the window DPI moved
+CreateEditorFont proto :DWORD   ; Build hFont for a given DPI
+ThemeOnDpiChanged proto :DWORD, :DWORD  ; wParam, lParam of WM_DPICHANGED
+ThemeSetStatusText proto :DWORD ; Wide string for the status bar
+ThemeDrawStatusBar proto :DWORD ; DRAWITEMSTRUCT* from WM_DRAWITEM
+ThemeCleanup proto              ; Release module resources, from WM_DESTROY
+
+;-----------------------------------------------------------------------------
+; System tray (tray.asm)
+;-----------------------------------------------------------------------------
+TrayAdd proto                   ; Show the tray icon and hide the window
+TrayRemove proto                ; Remove the icon and bring the window back
+TrayOnSysCommand proto :DWORD   ; wParam; EAX = 1 when the message was consumed
+TrayOnMessage proto :DWORD      ; lParam of WM_TRAY
+TrayCleanup proto               ; Remove a leftover icon, from WM_DESTROY
+ApplyMica proto                              ; Enable Mica backdrop if available
 
 ;-----------------------------------------------------------------------------
 ; File Operations (file.asm)

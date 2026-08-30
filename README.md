@@ -2,6 +2,41 @@
 
 ![NOTEPAD](images/notepad.jpg)
 
+<details open>
+<summary><strong>[30.08.2026] New: Shift+Minimise hides the window to the notification area</strong></summary>
+
+Hold **Shift** and press **Minimise**, and the window leaves the task bar for
+the notification area instead of shrinking into it. Double-click the icon to
+bring the window back; right-click it for *Restore* and *Exit*.
+
+Plain Minimise is untouched. The shortcut is an addition, never a replacement,
+so a window cannot be lost by reflex - press the button as usual and it behaves
+as usual.
+
+Three details are worth stating, because each of them is a way to get this
+wrong:
+
+- The low four bits of `wParam` in `WM_SYSCOMMAND` are reserved by the system
+  for its own use. The command has to be masked with `0xFFF0` before it is
+  compared - a raw comparison against `SC_MINIMIZE` misses the message whenever
+  Windows happens to set any of them.
+- `SetForegroundWindow` is required before `TrackPopupMenu`, and a `WM_NULL`
+  posted afterwards clears the foreground state it had to establish. Without
+  the pair, the tray menu stays on screen when the user clicks somewhere else.
+- `WM_DESTROY` removes the icon explicitly. One left behind outlives the
+  process and sits in the notification area until something makes Windows
+  notice its owner is gone.
+
+The icon is `IDI_APPLICATION`, taken from the system. The resource script
+carries a version block and a manifest but no icon of its own, and inventing
+one would cost bytes for nothing.
+
+Implemented in `x86/tray.asm` and `x64/tray.asm` - same behaviour in both,
+differing only in the calling convention and in the size of `NOTIFYICONDATAW`
+(152 bytes in 32-bit, 168 in 64-bit).
+
+</details>
+
 ## Abstract
 
 Notepad is a bare-metal implementation of a text editor for the Microsoft Windows operating system, written entirely in Macro Assembler (MASM). Unlike standard software development involving high-level abstractions (C#, C++, Python), this project interacts directly with the Win32 API and the CPU registers, bypassing the C Runtime (CRT) entirely.
@@ -36,8 +71,15 @@ The application relies strictly on standard dynamic link libraries found in all 
 - **comdlg32.dll**: Common Dialogs (Open File, Save File, Print, Find/Replace)
 - **shell32.dll**: Shell functions and file path operations
 - **shlwapi.dll**: Shell Lightweight API (PathFindFileName for title display)
+- **advapi32.dll**: Registry read, and only read - the Windows theme setting
 - **comctl32.dll**: Common controls (Status Bar)
 - **riched20.dll**: RichEdit 2.0 control for advanced text editing
+
+`dwmapi.dll` is deliberately absent from that list. The title bar colour and the
+Mica backdrop are set through it, but it is resolved with `LoadLibrary` at run
+time and released again, so it never enters the import table. On a system that
+has no Desktop Window Manager every one of those calls degrades to nothing and
+the editor still runs.
 
 ## Architecture & Internals
 
@@ -158,6 +200,59 @@ Real-time display of:
 - Character count (excluding CR)
 - Line count
 
+### E. Appearance: Theme, DPI and Tray
+
+A Win32 window gets none of the modern Windows appearance for free, and the
+surfaces that make it up answer to mechanisms that have nothing to do with each
+other. `theme.asm` keeps them together, because that is the only way they stay
+in step.
+
+**Dark mode.** `View -> Theme` offers *Use System Setting*, *Light* and *Dark*.
+The system option reads `AppsUseLightTheme` under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` and
+follows `WM_SETTINGCHANGE`, so switching Windows over switches the editor with
+it; an explicit Light or Dark choice deliberately ignores that. The registry is
+read and never written - the program still creates no files and stores no
+settings of its own, so the choice lives for the session only.
+
+Three surfaces have to be told separately. The title bar is the Desktop Window
+Manager's, set through `DwmSetWindowAttribute` with attribute 20, and with 19 as
+well because Windows 10 builds before 19041 spelled it that way. The editor is a
+RichEdit control: `EM_SETBKGNDCOLOR` paints its whole client area, including the
+margin past the last line, and the text colour travels separately as a
+`CHARFORMAT2` with `CFM_COLOR`. That message also raises `EN_CHANGE`, whose
+handler reads the modify flag and rewrites the title, so notifications are
+silenced for the duration - otherwise the window opens claiming an untouched
+document has been edited.
+
+**The status bar is painted by hand.** comctl32 fills its own background from a
+system colour that no message overrides and `SetWindowTheme` does not reach, so
+in dark mode the part is marked `SBT_OWNERDRAW` and drawn in `WM_DRAWITEM`. In
+light mode the control is left to draw itself, which it already does correctly.
+Owner-draw keeps the pointer rather than the string, so the text is copied into
+the module's own buffer first: a caller's stack buffer would be dangling by the
+time the control repainted.
+
+**PerMonitorV2 DPI is implemented, not merely declared.** The manifest asks for
+it, which tells Windows to stop scaling the window on the application's behalf
+and hand the job over as `WM_DPICHANGED`. Declaring it without handling the
+message is worse than not declaring it at all - the window then keeps its 96 DPI
+pixel sizes on a 192 DPI monitor and comes out half size. The handler rebuilds
+the editor font through `MulDiv` and moves the window to the rectangle Windows
+suggests, taken verbatim: computing one instead is how windows drift across
+monitors on every change. The font is also rechecked once at startup, because a
+window can open on a monitor whose DPI differs from the system value the first
+font was built for, and on a stationary window no `WM_DPICHANGED` ever arrives
+to correct it.
+
+**Shift+Minimise hides to the notification area.** Plain Minimise keeps its
+ordinary meaning; the shortcut is an addition, never a replacement, so nobody
+loses a window by reflex. Double-clicking the icon brings it back, right-clicking
+offers Restore and Exit, and Exit restores first so the save prompt appears on a
+window that can be seen. The icon is `IDI_APPLICATION` from the system - the
+resource script carries no icon of its own, and inventing one would cost bytes
+for nothing.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -177,6 +272,7 @@ Real-time display of:
 | F3 | Find Next |
 | Shift+F3 | Find Previous |
 | Del | Delete selection |
+| Shift+Minimise | Hide to the notification area |
 
 ## Performance & Metrics
 
@@ -249,12 +345,14 @@ This project is not merely a tool, but a pedagogical instrument for:
 ```
 notepad/
 ├── bin/                      # Compiled executables
-│   ├── Notepad_x86.exe       # 32-bit executable (~18 KB)
-│   └── Notepad_x64.exe       # 64-bit executable (~20 KB)
+│   ├── Notepad_x86.exe       # 32-bit executable (~21 KB)
+│   └── Notepad_x64.exe       # 64-bit executable (~24 KB)
 ├── x86/                      # 32-bit source files
 │   ├── main.asm              # Entry point, WinMain, WndProc
 │   ├── file.asm              # File operations (New, Open, Save, Print)
 │   ├── edit.asm              # Edit functions (Find, Replace, Status Bar)
+│   ├── theme.asm             # Dark mode, Mica, DPI, owner-drawn status bar
+│   ├── tray.asm              # Shift+Minimise to the notification area
 │   ├── data.inc              # Data structures, constants, variables
 │   ├── proto.inc             # Function prototypes, API declarations
 │   ├── notepad.rc            # Resource script (manifest reference)
@@ -263,6 +361,8 @@ notepad/
 │   ├── main.asm              # Entry point, WinMain, WndProc (x64 ABI)
 │   ├── file.asm              # File operations (x64 calling convention)
 │   ├── edit.asm              # Edit functions (x64 calling convention)
+│   ├── theme.asm             # Dark mode, Mica, DPI, owner-drawn status bar
+│   ├── tray.asm              # Shift+Minimise to the notification area
 │   ├── data.inc              # Data structures (64-bit handles, alignment)
 │   ├── proto.inc             # Function prototypes (EXTERN declarations)
 │   ├── notepad.rc            # Resource script
@@ -277,6 +377,8 @@ notepad/
 - **Large File Handling**: The implementation loads the entire file into RAM. Files larger than available heap space will trigger an allocation failure.
 - **Undo/Redo**: Relies on the RichEdit control's built-in undo buffer. Complex multi-level undo history is not manually implemented.
 - **Print**: Basic single-page print implementation. Does not support pagination or print preview.
+- **Menu bar in dark mode**: The menu strip stays light. Its background is drawn by the window manager from a system colour that an application cannot override without owner-drawing the entire menu, which would cost more than it buys.
+- **Theme is not remembered**: The choice under `View -> Theme` lasts for the session. The program writes nothing to the registry and creates no files of its own, and that is worth more than persistence.
 
 ## License
 

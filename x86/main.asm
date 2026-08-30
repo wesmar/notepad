@@ -25,6 +25,7 @@ WinMain proc hInstParam:DWORD, hPrevInst:DWORD, CmdLine:DWORD, CmdShow:DWORD
     LOCAL hEditMenu:HMENU               ; Handle to Edit popup menu
     LOCAL hFormatMenu:HMENU             ; Handle to Format popup menu
     LOCAL hViewMenu:HMENU               ; Handle to View popup menu
+    LOCAL hThemeMenu:HMENU              ; Handle to the View -> Theme submenu
     LOCAL hHelpMenu:HMENU               ; Handle to Help popup menu
 
     mov SaveFilename, 0                 ; Initialize save filename to empty
@@ -104,6 +105,16 @@ WinMain proc hInstParam:DWORD, hPrevInst:DWORD, CmdLine:DWORD, CmdShow:DWORD
     invoke CreatePopupMenu              ; Create View popup menu
     mov hViewMenu, eax                  ; Store View menu handle
     invoke AppendMenu, hViewMenu, MF_STRING, IDM_VIEWSTATUSBAR, offset MenuStatusBar  ; Add "Status Bar"
+
+    ; View -> Theme: three mutually exclusive items. The bullet is placed by
+    ; ThemeUpdateMenu, which UpdateMenuState calls on every WM_INITMENUPOPUP.
+    invoke CreatePopupMenu              ; Create Theme submenu
+    mov hThemeMenu, eax                 ; Store Theme submenu handle
+    invoke AppendMenu, hThemeMenu, MF_STRING, IDM_VIEWTHEMESYSTEM, offset MenuThemeSystem
+    invoke AppendMenu, hThemeMenu, MF_STRING, IDM_VIEWTHEMELIGHT, offset MenuThemeLight
+    invoke AppendMenu, hThemeMenu, MF_STRING, IDM_VIEWTHEMEDARK, offset MenuThemeDark
+    invoke AppendMenu, hViewMenu, MF_POPUP, hThemeMenu, offset MenuTheme
+
     invoke AppendMenu, hMenu, MF_POPUP, hViewMenu, offset MenuView              ; Attach to menu bar
 
     invoke CreatePopupMenu              ; Create Help popup menu
@@ -124,18 +135,23 @@ WinMain proc hInstParam:DWORD, hPrevInst:DWORD, CmdLine:DWORD, CmdShow:DWORD
     shr eax, 1                          ; Divide by 2 to center vertically
     mov y, eax                          ; Store Y position
 
+    ;-------------------------------------------------------------------------
+    ; Editor font - built BEFORE the main window.
+    ; CreateWindowEx below raises WM_CREATE, and that handler hands hFont to
+    ; the RichEdit control. Building the font afterwards passed a null handle
+    ; and left the editor on the system default face.
+    ; There is no window to ask about DPI yet, so this uses the system value;
+    ; ThemeApply corrects it below once the window exists.
+    ;-------------------------------------------------------------------------
+    invoke ThemeInitFont
+
     invoke CreateWindowEx, NULL, addr ClassName, addr WindowTitle, WS_OVERLAPPEDWINDOW, x, y, 800, 600, NULL, hMenu, hInstParam, NULL
     mov hWnd, eax                       ; Store main window handle globally
     test eax, eax                       ; Check if window creation succeeded
     jz WinMain_Exit                     ; Exit if window creation failed
 
-    invoke RtlZeroMemory, addr LOGFONTStruct, sizeof LOGFONT  ; Zero out font structure
-    mov LOGFONTStruct.lfHeight, -16     ; Font height (-16 = 12pt, negative = character height)
-    mov LOGFONTStruct.lfWeight, 400     ; Font weight (400 = FW_NORMAL)
-    mov LOGFONTStruct.lfCharSet, 1      ; Character set (1 = DEFAULT_CHARSET)
-    invoke lstrcpy, addr LOGFONTStruct.lfFaceName, offset DefaultFontName  ; Copy font name
-    invoke CreateFontIndirect, addr LOGFONTStruct  ; Create font object
-    mov hFont, eax                      ; Store font handle for cleanup
+    ; Title bar, backdrop, font scale and editor colours in one pass
+    invoke ThemeApply
 
     invoke ShowWindow, hWnd, CmdShow    ; Make window visible
     invoke UpdateWindow, hWnd           ; Send WM_PAINT immediately
@@ -245,6 +261,7 @@ WinMain_Exit:
     ret                                 ; Return exit code
 WinMain endp
 
+
 WndProc proc hwnd:DWORD, uMsg:DWORD, wp:DWORD, lp:DWORD
     LOCAL statusRect:RECT              ; Rectangle for status bar size
     LOCAL statusHeight:DWORD           ; Height of status bar
@@ -332,6 +349,12 @@ WndProc proc hwnd:DWORD, uMsg:DWORD, wp:DWORD, lp:DWORD
             invoke EditWordWrap         ; Toggle word wrap
         .elseif eax == IDM_VIEWSTATUSBAR   ; View > Status Bar
             invoke ViewStatusBar        ; Toggle status bar
+        .elseif eax == IDM_VIEWTHEMESYSTEM ; View > Theme > Use System Setting
+            invoke ThemeSetMode, THEME_MODE_SYSTEM
+        .elseif eax == IDM_VIEWTHEMELIGHT  ; View > Theme > Light
+            invoke ThemeSetMode, THEME_MODE_LIGHT
+        .elseif eax == IDM_VIEWTHEMEDARK   ; View > Theme > Dark
+            invoke ThemeSetMode, THEME_MODE_DARK
         .elseif eax == IDM_HELPABOUT    ; Help > About
             invoke ShowAbout
         .else
@@ -342,6 +365,38 @@ WndProc proc hwnd:DWORD, uMsg:DWORD, wp:DWORD, lp:DWORD
                 invoke UpdateWindowTitle  ; Update title with * if modified
             .endif
         .endif
+
+    .elseif uMsg == WM_SYSCOMMAND       ; System menu / caption button
+        ; Shift+Minimise goes to the notification area; everything else,
+        ; including a plain minimise, is left to the default handler.
+        invoke TrayOnSysCommand, wp
+        .if eax == 0
+            invoke DefWindowProc, hwnd, uMsg, wp, lp
+            ret
+        .endif
+
+    .elseif uMsg == WM_TRAY             ; Mouse event on the tray icon
+        invoke TrayOnMessage, lp
+
+    .elseif uMsg == WM_SETTINGCHANGE    ; Windows changed a setting
+        ; The theme may be one of them. Only the mode that follows Windows
+        ; reacts; an explicit Light or Dark choice stays put. The default
+        ; handler still wants to see this message, so fall through to it.
+        invoke ThemeOnSettingChange
+        invoke DefWindowProc, hwnd, uMsg, wp, lp
+        ret
+
+    .elseif uMsg == WM_DPICHANGED       ; Monitor DPI changed
+        ; The manifest declares PerMonitorV2, so Windows scales nothing for us
+        ; and sends this instead. Ignoring it is what leaves such a window half
+        ; size on a high-DPI monitor.
+        invoke ThemeOnDpiChanged, wp, lp
+
+    .elseif uMsg == WM_DRAWITEM         ; Owner-drawn control needs painting
+        ; Only the status bar is owner-drawn, and only in dark mode.
+        invoke ThemeDrawStatusBar, lp
+        mov eax, TRUE                   ; Report the item as painted
+        ret
 
     .elseif uMsg == WM_CLOSE            ; User requested close
         invoke SendMessage, hEdit, EM_GETMODIFY, 0, 0  ; Check if modified
@@ -361,6 +416,8 @@ WndProc proc hwnd:DWORD, uMsg:DWORD, wp:DWORD, lp:DWORD
         invoke DestroyWindow, hwnd      ; Destroy the window
 
 	.elseif uMsg == WM_DESTROY          ; Window is being destroyed
+			invoke TrayCleanup          ; An icon left behind outlives the process
+			invoke ThemeCleanup         ; Free the status bar brush
 			invoke DeleteObject, hFont  ; Free font resource
 			.if hFindReplaceDlg != 0    ; If Find/Replace dialog exists
 				invoke DestroyWindow, hFindReplaceDlg  ; Destroy it

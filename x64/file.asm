@@ -97,6 +97,7 @@ FileNew ENDP
 FileOpen PROC
     LOCAL hFile:QWORD           ; 64-bit file handle
     LOCAL BytesRead:DWORD       ; Bytes actually read from file
+    LOCAL origBytes:DWORD       ; Original byte count from ReadFile
     LOCAL FileSize:DWORD        ; Size of file in bytes
     LOCAL hHeap:QWORD           ; 64-bit process heap handle
     LOCAL pFileData:QWORD       ; 64-bit pointer to raw file data
@@ -105,6 +106,8 @@ FileOpen PROC
     LOCAL bom:WORD              ; First 2 bytes (potential UTF-16 BOM)
     LOCAL bom3:DWORD            ; First 3 bytes (potential UTF-8 BOM)
     LOCAL freeUnicode:DWORD     ; Flag: need to free pUnicodeData?
+    LOCAL ansiPtr:QWORD         ; Pointer used for ANSI fallback
+    LOCAL ansiLen:DWORD         ; Length used for ANSI fallback
 
     ; x64 prologue
     push rbp
@@ -212,6 +215,8 @@ FileOpen PROC
     call ReadFile
     test eax, eax
     jz FileOpen_FreeRaw
+    mov eax, BytesRead
+    mov origBytes, eax
 
     ;-------------------------------------------------------------------------
     ; Detect File Encoding via BOM (Byte Order Mark)
@@ -314,11 +319,19 @@ DoUTF8Convert:
     jmp TryANSI
 
 TryANSI:
+    mov eax, origBytes
+    mov ansiLen, eax
     mov rax, pFileData
+    cmp bom3, 0BFBBEFh
+    jne @@AnsiPtrReady
+    add rax, 3
+    sub ansiLen, 3
+@@AnsiPtrReady:
+    mov ansiPtr, rax
     mov ecx, CP_ACP
     xor edx, edx
-    mov r8, rax
-    mov r9d, BytesRead
+    mov r8, ansiPtr
+    mov r9d, ansiLen
     mov QWORD PTR [rsp+20h], NULL
     mov DWORD PTR [rsp+28h], 0
     call MultiByteToWideChar
@@ -339,8 +352,8 @@ TryANSI:
 
     mov ecx, CP_ACP
     xor edx, edx
-    mov r8, pFileData
-    mov r9d, BytesRead
+    mov r8, ansiPtr
+    mov r9d, ansiLen
     mov rax, pUnicodeData
     mov QWORD PTR [rsp+20h], rax
     mov eax, CharsNeeded
@@ -434,12 +447,14 @@ FileSave PROC
     LOCAL hHeap:QWORD           ; 64-bit process heap handle
     LOCAL pFileData:QWORD       ; 64-bit pointer to file data buffer
     LOCAL ByteCount:DWORD       ; Total bytes to write
+    LOCAL SaveOk:DWORD          ; 1 only after the file has actually been written
 
     ; x64 prologue
     push rbp
     mov rbp, rsp
     and rsp, -16
     sub rsp, 100h
+    mov SaveOk, 0
 
     ; Check if document has been modified
     mov rcx, hEdit
@@ -528,13 +543,15 @@ FileSave_SaveToFile:
     call CloseHandle
     call UpdateWindowTitle
     call UpdateMenuState
+    mov SaveOk, 1               ; write completed - callers may proceed
 
 FileSave_Free:
     mov rcx, hHeap
     xor edx, edx
     mov r8, pFileData
     call HeapFree
-    jmp FileSave_Exit
+    mov eax, SaveOk             ; 0 when CreateFile failed, 1 after a real write
+    jmp FileSave_Exit2
 
 FileSave_ReturnTrue:
     mov eax, 1

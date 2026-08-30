@@ -17,6 +17,32 @@
 ;-----------------------------------------------------------------------------
 WinMain PROTO           ; Application main function
 WndProc PROTO           ; Window procedure callback
+;-----------------------------------------------------------------------------
+; Theme (theme.asm)
+;-----------------------------------------------------------------------------
+ThemeApply PROTO        ; Resolve the mode and repaint title bar, backdrop, editor
+ThemeApplyEditor PROTO  ; Editor colours only - after the control is recreated
+ThemeSetMode PROTO      ; RCX = THEME_MODE_SYSTEM / _LIGHT / _DARK
+ThemeOnSettingChange PROTO ; WM_SETTINGCHANGE arrived
+ThemeUpdateMenu PROTO   ; Put the bullet next to the mode in force
+ThemeInitFont PROTO     ; First editor font, before the main window exists
+ThemeSyncFont PROTO     ; Rebuild the font if the window DPI moved
+ThemeGetDpi PROTO       ; DPI of the monitor the main window is on
+CreateEditorFont PROTO  ; RCX = DPI - builds hFont, releasing the previous one
+ThemeOnDpiChanged PROTO ; RCX = wParam, RDX = lParam of WM_DPICHANGED
+ThemeSetStatusText PROTO ; RCX = wide string for the status bar
+ThemeDrawStatusBar PROTO ; RCX = DRAWITEMSTRUCT* from WM_DRAWITEM
+ThemeEnsureSbBrush PROTO ; Status bar background brush for the current mode
+ThemeCleanup PROTO      ; Release module resources, called from WM_DESTROY
+
+;-----------------------------------------------------------------------------
+; System tray (tray.asm)
+;-----------------------------------------------------------------------------
+TrayAdd PROTO           ; Show the tray icon and hide the window
+TrayRemove PROTO        ; Remove the icon and bring the window back
+TrayOnSysCommand PROTO  ; RCX = wParam; EAX = 1 when the message was consumed
+TrayOnMessage PROTO     ; RCX = lParam of WM_TRAY
+TrayCleanup PROTO       ; Remove a leftover icon, called from WM_DESTROY
 
 ;-----------------------------------------------------------------------------
 ; File Operations (file.asm)

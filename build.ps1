@@ -24,35 +24,88 @@ Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 
 #-----------------------------------------------------------------------------
-# TOOL PATHS CONFIGURATION
-# Adjust these paths to match your Visual Studio installation
+# TOOL DISCOVERY
+#-----------------------------------------------------------------------------
+# Nothing here is hardcoded. The newest installed Visual Studio toolset is
+# located through vswhere.exe, and the newest Windows SDK that actually ships
+# rc.exe together with matching Include and Lib trees is chosen from the kit
+# root. The script therefore keeps working after a Visual Studio or SDK update,
+# and on a machine whose versions differ from the author's.
 #-----------------------------------------------------------------------------
 
-# MSVC compiler/assembler/linker paths
+# --- Visual Studio / MSVC ---
 # ml.exe    = 32-bit MASM assembler (for x86)
 # ml64.exe  = 64-bit MASM assembler (for x64)
 # link.exe  = Microsoft Linker
-$VSBASE = "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.50.35717\bin\Hostx64"
-$ML64 = "$VSBASE\x64\ml64.exe"    # 64-bit assembler
-$LINK64 = "$VSBASE\x64\link.exe"  # Linker (x64 host)
-$ML32 = "$VSBASE\x86\ml.exe"      # 32-bit assembler
-$LINK32 = "$VSBASE\x86\link.exe"  # Linker (x86 host)
+# Every Visual Studio-shell product answers vswhere, including ones that ship
+# no C++ compiler at all (SQL Server Management Studio, for instance). So all
+# candidate installations are collected and the choice is made on evidence:
+# the newest toolset directory that actually contains ml64.exe wins.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vsPaths = @()
+if (Test-Path $vswhere) {
+    $vsPaths += @(& $vswhere -all -products * -property installationPath) | Where-Object { $_ }
+}
+$vsPaths += @(Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\*\*" -Directory -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName)
+$vsPaths += @(Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*" -Directory -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName)
+$vsPaths = $vsPaths | Select-Object -Unique
 
-# Windows SDK paths (for resource compiler and header files)
+$msvcAll = foreach ($vp in $vsPaths) {
+    $toolsDir = Join-Path $vp "VC\Tools\MSVC"
+    if (Test-Path $toolsDir) {
+        Get-ChildItem $toolsDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path (Join-Path $_.FullName "bin\Hostx64\x64\ml64.exe") }
+    }
+}
+$msvc = $msvcAll | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $msvc) {
+    Write-Host "ERROR: No MSVC toolset with ml64.exe found. Install the Desktop development with C++ workload." -ForegroundColor Red
+    exit 1
+}
+
+$VSBASE = Join-Path $msvc.FullName "bin\Hostx64"
+$ML64   = "$VSBASE\x64\ml64.exe"    # 64-bit assembler
+$LINK64 = "$VSBASE\x64\link.exe"    # Linker (x64 host)
+$ML32   = "$VSBASE\x86\ml.exe"      # 32-bit assembler
+$LINK32 = "$VSBASE\x86\link.exe"    # Linker (x86 host)
+
+# --- Windows SDK ---
 # rc.exe = Resource Compiler - compiles .rc resource scripts
-$SDKBIN = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"
-$SDKINCLUDE = "C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0"
+$kitRoot = "${env:ProgramFiles(x86)}\Windows Kits\10"
+$sdk = Get-ChildItem (Join-Path $kitRoot "bin") -Directory -ErrorAction SilentlyContinue |
+       Where-Object {
+           $_.Name -like "10.*" -and
+           (Test-Path (Join-Path $_.FullName "x64\rc.exe")) -and
+           (Test-Path (Join-Path $kitRoot "Include\$($_.Name)\um")) -and
+           (Test-Path (Join-Path $kitRoot "Lib\$($_.Name)\um\x64"))
+       } |
+       Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $sdk) {
+    Write-Host "ERROR: No Windows SDK with rc.exe and matching Include/Lib trees was found under $kitRoot." -ForegroundColor Red
+    exit 1
+}
 
-# Add tools to PATH so they can be found
-$env:PATH += ";$VSBASE\x64;$VSBASE\x86;$SDKBIN"
+$SDKBIN     = Join-Path $sdk.FullName "x64"
+$SDKINCLUDE = Join-Path $kitRoot "Include\$($sdk.Name)"
+$SDKBASE    = Join-Path $kitRoot "Lib\$($sdk.Name)"
+$RC         = Join-Path $SDKBIN "rc.exe"
+
+Write-Host "  MSVC toolset  : $($msvc.FullName)" -ForegroundColor DarkGray
+Write-Host "  MSVC version  : $($msvc.Name)"     -ForegroundColor DarkGray
+Write-Host "  Windows SDK   : $($sdk.Name)"      -ForegroundColor DarkGray
+Write-Host ""
+
+# Put the located tools first on PATH for this process only
+$env:PATH = "$VSBASE\x64;$VSBASE\x86;$SDKBIN;$env:PATH"
 
 # Windows SDK library paths
-# um = User Mode libraries (kernel32, user32, gdi32, etc.)
+# um   = User Mode libraries (kernel32, user32, gdi32, etc.)
 # ucrt = Universal C Runtime libraries
-$SDKBASE = "C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0"
-$LIBPATH64_UM = "$SDKBASE\um\x64"
+$LIBPATH64_UM   = "$SDKBASE\um\x64"
 $LIBPATH64_UCRT = "$SDKBASE\ucrt\x64"
-$LIBPATH32_UM = "$SDKBASE\um\x86"
+$LIBPATH32_UM   = "$SDKBASE\um\x86"
 $LIBPATH32_UCRT = "$SDKBASE\ucrt\x86"
 
 #=============================================================================
@@ -72,7 +125,7 @@ $env:INCLUDE = "$SDKINCLUDE\um;$SDKINCLUDE\shared;$SDKINCLUDE\ucrt"
 # /c65001 = Use UTF-8 codepage for source file encoding
 #-----------------------------------------------------------------------------
 Write-Host "  - Compiling resources..." -ForegroundColor Cyan
-& rc /c65001 notepad.rc
+& $RC /c65001 notepad.rc
 if ($LASTEXITCODE -ne 0) {
     Pop-Location
     Write-Host "ERROR: Resource compilation failed!" -ForegroundColor Red
@@ -104,6 +157,14 @@ Write-Host "  - Assembling edit.asm..." -ForegroundColor Cyan
 & $ML32 /c /coff /Cp /Cx /Zd /Zf /Zi edit.asm
 if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x86 build failed!" -ForegroundColor Red; exit 1 }
 
+Write-Host "  - Assembling theme.asm..." -ForegroundColor Cyan
+& $ML32 /c /coff /Cp /Cx /Zd /Zf /Zi theme.asm
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x86 build failed!" -ForegroundColor Red; exit 1 }
+
+Write-Host "  - Assembling tray.asm..." -ForegroundColor Cyan
+& $ML32 /c /coff /Cp /Cx /Zd /Zf /Zi tray.asm
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x86 build failed!" -ForegroundColor Red; exit 1 }
+
 #-----------------------------------------------------------------------------
 # Step 3: Link Object Files into Executable (.obj + .res + .lib -> .exe)
 #
@@ -125,7 +186,7 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x86 build failed!" -
 #   comctl32.lib  = Common controls (status bar, toolbar)
 #-----------------------------------------------------------------------------
 Write-Host "  - Linking..." -ForegroundColor Cyan
-& $LINK32 main.obj file.obj edit.obj notepad.res `
+& $LINK32 main.obj file.obj edit.obj theme.obj tray.obj notepad.res `
     /subsystem:windows `
     /entry:start `
     /out:Notepad_x86.exe `
@@ -153,7 +214,7 @@ $env:INCLUDE = "$SDKINCLUDE\um;$SDKINCLUDE\shared;$SDKINCLUDE\ucrt"
 # Step 1: Compile Resources
 #-----------------------------------------------------------------------------
 Write-Host "  - Compiling resources..." -ForegroundColor Cyan
-& rc /c65001 notepad.rc
+& $RC /c65001 notepad.rc
 if ($LASTEXITCODE -ne 0) {
     Pop-Location
     Write-Host "ERROR: Resource compilation failed!" -ForegroundColor Red
@@ -179,12 +240,20 @@ Write-Host "  - Assembling edit.asm..." -ForegroundColor Cyan
 & $ML64 /c /Cp /Cx /Zd /Zf /Zi edit.asm
 if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x64 build failed!" -ForegroundColor Red; exit 1 }
 
+Write-Host "  - Assembling theme.asm..." -ForegroundColor Cyan
+& $ML64 /c /Cp /Cx /Zd /Zf /Zi theme.asm
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x64 build failed!" -ForegroundColor Red; exit 1 }
+
+Write-Host "  - Assembling tray.asm..." -ForegroundColor Cyan
+& $ML64 /c /Cp /Cx /Zd /Zf /Zi tray.asm
+if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "ERROR: x64 build failed!" -ForegroundColor Red; exit 1 }
+
 #-----------------------------------------------------------------------------
 # Step 3: Link Object Files
 # Same libraries as x86, but using x64 versions from SDK
 #-----------------------------------------------------------------------------
 Write-Host "  - Linking..." -ForegroundColor Cyan
-& $LINK64 main.obj file.obj edit.obj notepad.res `
+& $LINK64 main.obj file.obj edit.obj theme.obj tray.obj notepad.res `
     /subsystem:windows `
     /entry:start `
     /out:Notepad_x64.exe `

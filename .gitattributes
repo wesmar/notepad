@@ -1,2 +1,12 @@
 *.inc linguist-language=Assembly
 *.asm linguist-language=Assembly
+
+# Assembly sources are CRLF throughout - MASM tolerates either, but mixing
+# the two inside one file breaks any tool that splits on line endings.
+*.asm       text eol=crlf
+*.inc       text eol=crlf
+*.rc        text eol=crlf
+*.manifest  text eol=crlf
+*.ps1       text eol=crlf
+*.md        text eol=lf
+*.sh        text eol=lf

@@ -29,6 +29,7 @@ includelib gdi32.lib      ; Graphics Device Interface (fonts, drawing)
 includelib comdlg32.lib   ; Common dialogs (Open, Save, Print, Find)
 includelib shell32.lib    ; Shell functions (file paths)
 includelib shlwapi.lib    ; Shell Lightweight API (PathFindFileName)
+includelib advapi32.lib   ; Registry access (theme.asm reads the Windows theme)
 
 ;-----------------------------------------------------------------------------
 ; Win64 API External Function Declarations
@@ -62,6 +63,7 @@ EXTERN IsClipboardFormatAvailable:PROC
 EXTERN MessageBoxW:PROC
 EXTERN PostQuitMessage:PROC
 EXTERN DeleteObject:PROC
+EXTERN GetObjectW:PROC
 EXTERN GetOpenFileNameW:PROC
 EXTERN GetSaveFileNameW:PROC
 EXTERN CreateFileW:PROC
@@ -75,6 +77,7 @@ EXTERN CloseHandle:PROC
 EXTERN SetWindowTextW:PROC
 EXTERN CreateFontIndirectW:PROC
 EXTERN lstrcpyW:PROC
+EXTERN lstrcmpW:PROC
 EXTERN DestroyWindow:PROC
 EXTERN SetFocus:PROC
 EXTERN GetKeyState:PROC
@@ -98,6 +101,28 @@ EXTERN RegisterWindowMessageW:PROC
 EXTERN FindTextW:PROC
 EXTERN ReplaceTextW:PROC
 EXTERN IsDialogMessageW:PROC
+EXTERN GetProcAddress:PROC
+EXTERN RegOpenKeyExW:PROC
+EXTERN RegQueryValueExW:PROC
+EXTERN RegCloseKey:PROC
+EXTERN CheckMenuRadioItem:PROC
+EXTERN InvalidateRect:PROC
+EXTERN GetDC:PROC
+EXTERN ReleaseDC:PROC
+EXTERN GetDeviceCaps:PROC
+EXTERN SetWindowPos:PROC
+EXTERN MulDiv:PROC
+EXTERN FillRect:PROC
+EXTERN SetTextColor:PROC
+EXTERN SetBkMode:PROC
+EXTERN DrawTextW:PROC
+EXTERN CreateSolidBrush:PROC
+EXTERN Shell_NotifyIconW:PROC
+EXTERN TrackPopupMenu:PROC
+EXTERN SetForegroundWindow:PROC
+EXTERN GetCursorPos:PROC
+EXTERN DestroyMenu:PROC
+EXTERN PostMessageW:PROC
 
 ;-----------------------------------------------------------------------------
 ; Unicode/ANSI Text Equates
@@ -121,6 +146,8 @@ CreateFile TEXTEQU <CreateFileW>
 SetWindowText TEXTEQU <SetWindowTextW>
 CreateFontIndirect TEXTEQU <CreateFontIndirectW>
 lstrcpy TEXTEQU <lstrcpyW>
+lstrcmp TEXTEQU <lstrcmpW>
+GetObject TEXTEQU <GetObjectW>
 LoadLibrary TEXTEQU <LoadLibraryW>
 PrintDlg TEXTEQU <PrintDlgW>
 StartDoc TEXTEQU <StartDocW>
@@ -276,6 +303,10 @@ SBARS_SIZEGRIP     equ 100h
 SW_HIDE            equ 0
 SW_SHOW            equ 5
 
+DWMWA_SYSTEMBACKDROP_TYPE equ 38
+DWMWA_MICA_EFFECT  equ 1029
+DWMSBT_MAINWINDOW  equ 2
+
 IDM_FILENEW        equ 1001
 IDM_FILEOPEN       equ 1002
 IDM_FILESAVE       equ 1003
@@ -294,6 +325,9 @@ IDM_EDITFINDPREV   equ 2010
 IDM_EDITREPLACE    equ 2011
 IDM_FORMATWORDWRAP equ 3001
 IDM_VIEWSTATUSBAR  equ 4001
+IDM_VIEWTHEMESYSTEM equ 4002      ; Keep 4002..4004 consecutive - see THEME_MODE_*
+IDM_VIEWTHEMELIGHT  equ 4003
+IDM_VIEWTHEMEDARK   equ 4004
 IDM_HELPABOUT      equ 5001
 IDC_EDITTEXT       equ 100
 IDC_STATUSBAR      equ 101
@@ -537,6 +571,96 @@ GETTEXTLENGTHEX ENDS
 ; EXTERNDEF declares variables that may be defined in another module
 ; Note: Handles and pointers are QWORD (8 bytes) in 64-bit
 ;=============================================================================
+;-----------------------------------------------------------------------------
+; Theme constants (theme.asm)
+;-----------------------------------------------------------------------------
+; Selected mode. The three values are consecutive and are added to
+; IDM_VIEWTHEMESYSTEM to reach the matching menu command, so keep them so.
+THEME_MODE_SYSTEM  equ 0          ; Follow the Windows setting (default)
+THEME_MODE_LIGHT   equ 1          ; Always light, ignore Windows
+THEME_MODE_DARK    equ 2          ; Always dark, ignore Windows
+
+; Editor colours, COLORREF (0x00BBGGRR)
+THEME_DARK_BG      equ 001E1E1Eh  ; Editor background, dark
+THEME_DARK_TEXT    equ 00DCDCDCh  ; Editor text, dark
+THEME_LIGHT_BG     equ 00FFFFFFh  ; Editor background, light
+THEME_LIGHT_TEXT   equ 000000000h ; Editor text, light
+
+; DwmSetWindowAttribute: 20 is current, 19 is the pre-19041 spelling
+DWMWA_USE_IMMERSIVE_DARK_MODE     equ 20
+DWMWA_USE_IMMERSIVE_DARK_MODE_OLD equ 19
+
+EM_SETBKGNDCOLOR   equ 1091       ; WM_USER+67, RichEdit background
+CFM_COLOR          equ 40000000h  ; CHARFORMAT2: crTextColor is valid
+WM_SETTINGCHANGE   equ 1Ah        ; Windows setting changed, theme included
+
+;-----------------------------------------------------------------------------
+; Per-monitor DPI (theme.asm)
+;-----------------------------------------------------------------------------
+; The manifest declares PerMonitorV2, which tells Windows to stop scaling the
+; window on our behalf. Everything the window draws must therefore follow the
+; DPI itself, and WM_DPICHANGED is where that happens.
+WM_DPICHANGED      equ 02E0h
+
+;-----------------------------------------------------------------------------
+; System tray (tray.asm)
+;-----------------------------------------------------------------------------
+; Shift+Minimise hides the window to the notification area instead of the task
+; bar. Plain Minimise keeps its ordinary meaning - the shortcut is an addition,
+; never a replacement, so nobody loses a window by reflex.
+WM_SYSCOMMAND      equ 112h
+SC_MINIMIZE        equ 0F020h     ; wParam of WM_SYSCOMMAND, low 4 bits reserved
+WM_TRAY            equ 8001h      ; WM_APP+1, our own tray callback message
+SW_RESTORE         equ 9
+WM_LBUTTONDBLCLK   equ 203h
+WM_RBUTTONUP       equ 205h
+
+; Shell_NotifyIcon
+; NOTIFYICONDATAW V1: 168 bytes on x64, the size every Windows since 2000
+; accepts. Nothing here needs a field beyond it.
+NID_CBSIZE         equ 168
+NIM_ADD            equ 0
+NIM_DELETE         equ 2
+NIF_MESSAGE        equ 1
+NIF_ICON           equ 2
+NIF_TIP            equ 4
+
+; TrackPopupMenu
+TPM_RIGHTBUTTON    equ 2
+TPM_RETURNCMD      equ 100h
+
+IDM_TRAY_RESTORE   equ 6001
+IDM_TRAY_EXIT      equ 6002
+;-----------------------------------------------------------------------------
+; Owner-drawn status bar (theme.asm)
+;-----------------------------------------------------------------------------
+; comctl32 fills the status bar background from a system colour that no message
+; overrides, so in dark mode the part is marked SBT_OWNERDRAW and painted here.
+; In light mode the control is left to draw itself, which it does correctly.
+WM_DRAWITEM        equ 2Bh
+SBT_OWNERDRAW      equ 1000h      ; SB_SETTEXT: lParam is app data, not text
+TRANSPARENT        equ 1          ; SetBkMode: leave the background alone
+DT_LEFT            equ 0
+DT_VCENTER         equ 4
+DT_SINGLELINE      equ 20h
+DT_NOPREFIX        equ 800h       ; An ampersand in a path is not an accelerator
+
+; DRAWITEMSTRUCT field offsets, x64 layout
+DIS_HDC            equ 32
+DIS_RCITEM         equ 40
+DIS_ITEMDATA       equ 56
+
+THEME_DARK_SB_BG   equ 002D2D2Dh  ; Status bar background, dark
+THEME_DARK_SB_TEXT equ 00C8C8C8h  ; Status bar text, dark
+SB_TEXT_INSET      equ 6          ; Left margin comctl32 itself uses
+LOGPIXELSX         equ 88         ; GetDeviceCaps index: horizontal DPI
+BASE_DPI           equ 96         ; The DPI the hardcoded sizes were written for
+BASE_FONT_HEIGHT   equ 16         ; Editor font height at BASE_DPI, in pixels
+SWP_NOZORDER       equ 4
+SWP_NOACTIVATE     equ 10h
+
+HKEY_CURRENT_USER  equ 80000001h
+KEY_READ           equ 20019h
 .DATA
 
 ;-----------------------------------------------------------------------------
@@ -598,6 +722,7 @@ EXTERNDEF RichEditClassName:WORD  ; RichEdit control class name
 EXTERNDEF RichEditLib:WORD        ; RichEdit DLL name
 EXTERNDEF StatusBarClassName:WORD ; Status bar class name
 EXTERNDEF DefaultFontName:WORD    ; Default editor font name
+EXTERNDEF FallbackFontName:WORD   ; Fallback editor font name
 EXTERNDEF FilterText:WORD         ; File dialog filter string
 EXTERNDEF DefExt:WORD             ; Default file extension
 EXTERNDEF SavePromptText:WORD     ; "Save changes?" message
@@ -628,6 +753,15 @@ EXTERNDEF MenuDelete:WORD         ; "De&lete\tDel"
 EXTERNDEF MenuSelectAll:WORD      ; "Select &All\tCtrl+A"
 EXTERNDEF MenuWordWrap:WORD       ; "&Word Wrap"
 EXTERNDEF MenuStatusBar:WORD      ; "Status &Bar"
+EXTERNDEF MenuTheme:WORD          ; "&Theme" submenu
+EXTERNDEF MenuThemeSystem:WORD    ; "Use &System Setting"
+EXTERNDEF MenuThemeLight:WORD     ; "&Light"
+EXTERNDEF MenuThemeDark:WORD      ; "&Dark"
+EXTERNDEF g_themeMode:DWORD       ; THEME_MODE_* currently selected
+EXTERNDEF g_isDark:DWORD          ; Resolved: 1 = paint dark, 0 = paint light
+EXTERNDEF MenuTrayRestore:WORD    ; Tray context menu: "Restore"
+EXTERNDEF MenuTrayExit:WORD       ; Tray context menu: "Exit"
+EXTERNDEF TrayTipText:WORD        ; Tooltip shown over the tray icon
 EXTERNDEF MenuAbout:WORD          ; "&About"
 EXTERNDEF MenuFind:WORD           ; "&Find...\tCtrl+F"
 EXTERNDEF MenuFindNext:WORD       ; "Find &Next\tF3"
@@ -638,6 +772,8 @@ EXTERNDEF MenuReplace:WORD        ; "&Replace...\tCtrl+H"
 ; Miscellaneous Strings
 ;-----------------------------------------------------------------------------
 EXTERNDEF FindReplaceMsgStr:WORD  ; Message name for RegisterWindowMessage
+EXTERNDEF DwmApiDllName:WORD      ; "dwmapi.dll"
+EXTERNDEF DwmSetWindowAttributeName:BYTE ; "DwmSetWindowAttribute"
 EXTERNDEF BOM_UTF16LE:WORD        ; UTF-16 LE Byte Order Mark (0xFEFF)
 EXTERNDEF TitleFormat:WORD        ; "%s - Notepad" format string
 EXTERNDEF TitleFormatModified:WORD ; "*%s - Notepad" format string
@@ -664,6 +800,7 @@ IFDEF MAIN_FILE
     RichEditLib        dw "R", "i", "c", "h", "e", "d", "2", "0", ".", "d", "l", "l", 0
     StatusBarClassName dw "m", "s", "c", "t", "l", "s", "_", "s", "t", "a", "t", "u", "s", "b", "a", "r", "3", "2", 0
     DefaultFontName    dw "S", "e", "g", "o", "e", " ", "U", "I", 0
+    FallbackFontName   dw "T", "a", "h", "o", "m", "a", 0
     MenuFile           dw "&", "F", "i", "l", "e", 0
     MenuEdit           dw "&", "E", "d", "i", "t", 0
     MenuFormat         dw "F", "&", "o", "r", "m", "a", "t", 0
@@ -699,6 +836,13 @@ IFDEF MAIN_FILE
     MenuSetFont        dw "S", "e", "t", " ", "&", "F", "o", "n", "t", ".", ".", ".", 0
     MenuWordWrap       dw "&", "W", "o", "r", "d", " ", "W", "r", "a", "p", 0
     MenuStatusBar      dw "S", "t", "a", "t", "u", "s", " ", "&", "B", "a", "r", 0
+    MenuTheme          dw "&", "T", "h", "e", "m", "e", 0
+    MenuThemeSystem    dw "U", "s", "e", " ", "&", "S", "y", "s", "t", "e", "m", " ", "S", "e", "t", "t", "i", "n", "g", 0
+    MenuThemeLight     dw "&", "L", "i", "g", "h", "t", 0
+    MenuThemeDark      dw "&", "D", "a", "r", "k", 0
+    MenuTrayRestore    dw "&", "R", "e", "s", "t", "o", "r", "e", 0
+    MenuTrayExit       dw "E", "&", "x", "i", "t", 0
+    TrayTipText        dw "N", "o", "t", "e", "p", "a", "d", 0
     MenuAbout          dw "&", "A", "b", "o", "u", "t", 0
     AboutTitle         dw "A", "b", "o", "u", "t", " ", "N", "o", "t", "e", "p", "a", "d", 0
     AboutText          dw "N", "o", "t", "e", "p", "a", "d", " ", "x", "6", "4", " ", "A", "S", "M", 13, 10
@@ -708,6 +852,8 @@ IFDEF MAIN_FILE
                        dw "h", "t", "t", "p", "s", ":", "/", "/", "k", "v", "c", ".", "p", "l", 13, 10
                        dw "T", "e", "l", ".", "/", "W", "h", "a", "t", "s", "a", "p", "p", ":", " ", "+", "4", "8", " ", "6", "0", "7", " ", "4", "4", "0", " ", "2", "8", "3", 0
     FindReplaceMsgStr  dw "c", "o", "m", "m", "d", "l", "g", "_", "F", "i", "n", "d", "R", "e", "p", "l", "a", "c", "e", 0
+    DwmApiDllName      dw "d", "w", "m", "a", "p", "i", ".", "d", "l", "l", 0
+    DwmSetWindowAttributeName db "DwmSetWindowAttribute", 0
     TitleFormat        dw "%", "s", " ", "-", " ", "N", "o", "t", "e", "p", "a", "d", 0
     TitleFormatModified dw "*", "%", "s", " ", "-", " ", "N", "o", "t", "e", "p", "a", "d", 0
     UntitledModified   dw "*", "U", "n", "t", "i", "t", "l", "e", "d", " ", "-", " ", "N", "o", "t", "e", "p", "a", "d", 0

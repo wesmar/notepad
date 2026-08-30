@@ -65,6 +65,7 @@ EditWordWrap PROC
     LOCAL len:DWORD             ; Text length in characters
     LOCAL charCount:DWORD       ; Character count + null terminator
     LOCAL hHeap:QWORD           ; 64-bit process heap handle
+    LOCAL byteCount:DWORD       ; Buffer size in bytes
     LOCAL wrap:DWORD            ; New word wrap state
     LOCAL modified:DWORD        ; Document modified flag (to restore)
     LOCAL cf:CHARFORMAT2        ; Character formatting (to restore)
@@ -92,13 +93,13 @@ EditWordWrap PROC
     inc eax
     mov charCount, eax
     shl eax, 1
-    mov r12d, eax
+    mov byteCount, eax
 
     call GetProcessHeap
     mov hHeap, rax
     mov rcx, rax
     mov edx, HEAP_ZERO_MEMORY
-    mov r8d, r12d
+    mov r8d, byteCount
     call HeapAlloc
     test rax, rax
     jz EditWordWrap_OutOfMemory
@@ -193,6 +194,11 @@ CreateEdit:
     xor r8d, r8d
     mov r9, txt
     call SendMessage
+
+    ; The control above is a brand new window with default colours, so the
+    ; theme has to be laid on again - otherwise toggling word wrap drops the
+    ; editor back to white while the rest of the frame stays dark.
+    call ThemeApplyEditor
 
     mov rcx, hEdit
     mov edx, EM_SETMODIFY
@@ -770,15 +776,15 @@ ViewStatusBar ENDP
 UIntToStr PROC uses rsi rdi value:DWORD, pBuffer:QWORD
     LOCAL temp[32]:BYTE         ; Temporary buffer for ASCII digits
     LOCAL count:DWORD           ; Digit count
+    LOCAL pBufferLocal:QWORD    ; Preserve original buffer pointer
 
     push rbp
     mov rbp, rsp
     and rsp, -16
     sub rsp, 60h
 
-    ; Save parameters (x64: they arrive in RCX, RDX)
-    mov [rbp+10h], ecx          ; Save value
-    mov [rbp+18h], rdx          ; Save pBuffer (64-bit pointer)
+    ; Save buffer pointer (RCX=value, RDX=pBuffer)
+    mov pBufferLocal, rdx
 
     ; Point RSI to end of temp buffer
     lea rsi, temp
@@ -787,7 +793,7 @@ UIntToStr PROC uses rsi rdi value:DWORD, pBuffer:QWORD
     dec rsi                     ; Move back for digits
 
     ; Divide by 10 repeatedly
-    mov eax, [rbp+10h]          ; Get value to convert
+    mov eax, ecx                ; Get value to convert
     mov ecx, 10                 ; Divisor
     mov count, 0
 
@@ -803,7 +809,7 @@ ConvertLoop:
 
     ; Copy ASCII digits to Unicode buffer
     inc rsi                     ; Point to first digit
-    mov rdi, [rbp+18h]          ; Get output buffer (64-bit pointer)
+    mov rdi, pBufferLocal       ; Get output buffer (64-bit pointer)
 
 CopyLoop:
     mov al, [rsi]               ; Load ASCII character
@@ -817,7 +823,7 @@ CopyLoop:
 
 CopyDone:
     mov word ptr [rdi], 0       ; Unicode null terminator
-    mov rax, [rbp+18h]          ; Return buffer pointer
+    mov rax, pBufferLocal       ; Return buffer pointer
     mov rsp, rbp
     pop rbp
     ret
@@ -1160,11 +1166,10 @@ DoneLineCount:
     add rax, 2
     mov word ptr [rax], 0
 
-    mov rcx, hStatusBar
-    mov edx, SB_SETTEXT
-    xor r8d, r8d
-    lea r9, buffer
-    call SendMessage
+    ; Routed through the theme module: it copies the text somewhere that
+    ; outlives this frame and decides whether the part is owner-drawn.
+    lea rcx, buffer
+    call ThemeSetStatusText
 
 @@Exit:
     mov rsp, rbp
@@ -1284,6 +1289,10 @@ CheckStates:
     call EnableMenuItem
 
 @@Done:
+    ; Runs on WM_INITMENUPOPUP, so the Theme bullet is refreshed every time
+    ; the View menu is opened - including after Windows changed underneath us.
+    call ThemeUpdateMenu
+
     mov rsp, rbp
     pop rbp
     ret
@@ -1330,6 +1339,12 @@ UpdateWindowTitle PROC
     lea rcx, buffer
     lea rdx, TitleFormatModified  ; "*%s - Notepad"
     mov r8, pFileName           ; 64-bit pointer
+    ; wsprintfW is variadic: home RCX/RDX/R8/R9 in shadow space
+    mov QWORD PTR [rsp], rcx
+    mov QWORD PTR [rsp+8], rdx
+    mov QWORD PTR [rsp+10h], r8
+    xor r9d, r9d
+    mov QWORD PTR [rsp+18h], r9
     call wsprintf
     jmp @@SetTitle
 
@@ -1338,6 +1353,12 @@ UpdateWindowTitle PROC
     lea rcx, buffer
     lea rdx, TitleFormat        ; "%s - Notepad"
     mov r8, pFileName
+    ; wsprintfW is variadic: home RCX/RDX/R8/R9 in shadow space
+    mov QWORD PTR [rsp], rcx
+    mov QWORD PTR [rsp+8], rdx
+    mov QWORD PTR [rsp+10h], r8
+    xor r9d, r9d
+    mov QWORD PTR [rsp+18h], r9
     call wsprintf
 
 @@SetTitle:

@@ -69,6 +69,7 @@ WinMain PROC
     LOCAL hEditMenu:QWORD         ; 64-bit handle to Edit menu
     LOCAL hFormatMenu:QWORD       ; 64-bit handle to Format menu
     LOCAL hViewMenu:QWORD         ; 64-bit handle to View menu
+    LOCAL hThemeMenu:QWORD        ; 64-bit handle to the View -> Theme submenu
     LOCAL hHelpMenu:QWORD         ; 64-bit handle to Help menu
 
     ; Standard x64 prologue
@@ -287,6 +288,32 @@ WinMain PROC
     mov r8d, IDM_VIEWSTATUSBAR
     lea r9, MenuStatusBar
     call AppendMenu
+
+    ; View -> Theme: three mutually exclusive items. The bullet is placed by
+    ; ThemeUpdateMenu, which UpdateMenuState calls on every WM_INITMENUPOPUP.
+    call CreatePopupMenu
+    mov hThemeMenu, rax
+    mov rcx, hThemeMenu
+    mov edx, MF_STRING
+    mov r8d, IDM_VIEWTHEMESYSTEM
+    lea r9, MenuThemeSystem
+    call AppendMenu
+    mov rcx, hThemeMenu
+    mov edx, MF_STRING
+    mov r8d, IDM_VIEWTHEMELIGHT
+    lea r9, MenuThemeLight
+    call AppendMenu
+    mov rcx, hThemeMenu
+    mov edx, MF_STRING
+    mov r8d, IDM_VIEWTHEMEDARK
+    lea r9, MenuThemeDark
+    call AppendMenu
+    mov rcx, hViewMenu
+    mov edx, MF_POPUP
+    mov r8, hThemeMenu
+    lea r9, MenuTheme
+    call AppendMenu
+
     mov rcx, hMenu
     mov edx, MF_POPUP
     mov r8, hViewMenu
@@ -328,6 +355,16 @@ WinMain PROC
     mov y, eax
 
     ;-------------------------------------------------------------------------
+    ; Editor font - built BEFORE the main window.
+    ; CreateWindowEx below raises WM_CREATE, and that handler hands hFont to
+    ; the RichEdit control. Building the font afterwards passed a null handle
+    ; and left the editor on the system default face.
+    ; There is no window to ask about DPI yet, so this uses the system value;
+    ; ThemeApply corrects it below once the window exists.
+    ;-------------------------------------------------------------------------
+    call ThemeInitFont
+
+    ;-------------------------------------------------------------------------
     ; CreateWindowEx - Parameters beyond the first 4 go on stack
     ; x64 Stack Layout (after shadow space at RSP+0 to RSP+1F):
     ;   [RSP+20h] = x position (5th param)
@@ -363,18 +400,8 @@ WinMain PROC
     test rax, rax
     jz WinMain_Exit
 
-    lea rcx, LOGFONTStruct
-    mov edx, sizeof LOGFONT
-    call RtlZeroMemory
-    mov LOGFONTStruct.lfHeight, -16
-    mov LOGFONTStruct.lfWeight, 400
-    mov LOGFONTStruct.lfCharSet, 1
-    lea rcx, LOGFONTStruct.lfFaceName
-    lea rdx, DefaultFontName
-    call lstrcpy
-    lea rcx, LOGFONTStruct
-    call CreateFontIndirect
-    mov hFont, rax
+    ; Title bar, backdrop and editor colours in one pass
+    call ThemeApply
 
     mov rcx, hWnd
     mov edx, SW_SHOWDEFAULT
@@ -544,6 +571,7 @@ WinMain_Exit:
     ret
 WinMain ENDP
 
+
 ;=============================================================================
 ; Window Procedure (x64)
 ;
@@ -595,6 +623,16 @@ WndProc PROC
     je HandleClose
     cmp edx, WM_DESTROY
     je HandleDestroy
+    cmp edx, WM_SETTINGCHANGE
+    je HandleSettingChange
+    cmp edx, WM_DPICHANGED
+    je HandleDpiChanged
+    cmp edx, WM_DRAWITEM
+    je HandleDrawItem
+    cmp edx, WM_SYSCOMMAND
+    je HandleSysCommand
+    cmp edx, WM_TRAY
+    je HandleTray
 
     mov eax, uMsgLocal
     cmp eax, uFindReplaceMsg
@@ -688,6 +726,43 @@ HandleSize:
     call MoveWindow
     jmp WndProcDone
 
+HandleSysCommand:
+    ; Shift+Minimise goes to the notification area; everything else, including
+    ; a plain minimise, is left to the default handler untouched.
+    mov rcx, wpLocal
+    call TrayOnSysCommand
+    test eax, eax
+    jz DefWndProc
+    jmp WndProcDone
+
+HandleTray:
+    mov rcx, lpLocal
+    call TrayOnMessage
+    jmp WndProcDone
+
+HandleDrawItem:
+    ; Only the status bar is owner-drawn, and only in dark mode. Returning
+    ; TRUE tells the control the item has been painted.
+    mov rcx, lpLocal
+    call ThemeDrawStatusBar
+    mov eax, TRUE
+    jmp ExitProc
+
+HandleDpiChanged:
+    ; The manifest declares PerMonitorV2, so Windows scales nothing for us and
+    ; sends this instead. Returning zero without acting on it is what leaves a
+    ; PerMonitorV2 window half size on a high-DPI monitor.
+    mov rcx, wpLocal
+    mov rdx, lpLocal
+    call ThemeOnDpiChanged
+    jmp WndProcDone
+
+HandleSettingChange:
+    ; Windows changed a setting - the theme may be one of them. Only the mode
+    ; that follows Windows reacts; an explicit choice stays put.
+    call ThemeOnSettingChange
+    jmp DefWndProc                ; the default handler still wants to see it
+
 HandleSetFocus:
     mov rcx, hEdit
     call SetFocus
@@ -736,6 +811,12 @@ HandleCommand:
     je CmdFormatWordWrap
     cmp eax, IDM_VIEWSTATUSBAR
     je CmdViewStatusBar
+    cmp eax, IDM_VIEWTHEMESYSTEM
+    je CmdThemeSystem
+    cmp eax, IDM_VIEWTHEMELIGHT
+    je CmdThemeLight
+    cmp eax, IDM_VIEWTHEMEDARK
+    je CmdThemeDark
     cmp eax, IDM_HELPABOUT
     je CmdHelpAbout
     jmp CheckEnChange
@@ -822,6 +903,18 @@ CmdFormatWordWrap:
 CmdViewStatusBar:
     call ViewStatusBar
     jmp WndProcDone
+CmdThemeSystem:
+    mov ecx, THEME_MODE_SYSTEM
+    call ThemeSetMode
+    jmp WndProcDone
+CmdThemeLight:
+    mov ecx, THEME_MODE_LIGHT
+    call ThemeSetMode
+    jmp WndProcDone
+CmdThemeDark:
+    mov ecx, THEME_MODE_DARK
+    call ThemeSetMode
+    jmp WndProcDone
 CmdHelpAbout:
     call ShowAbout
     jmp WndProcDone
@@ -863,6 +956,8 @@ DoDestroy:
     jmp WndProcDone
 
 HandleDestroy:
+    call TrayCleanup            ; an icon left behind outlives the process
+    call ThemeCleanup
     mov rcx, hFont
     call DeleteObject
     mov rax, hFindReplaceDlg

@@ -318,6 +318,9 @@ FileSave proc
     LOCAL hHeap:HANDLE            ; Process heap handle
     LOCAL pFileData:DWORD         ; Pointer to file data buffer
     LOCAL ByteCount:DWORD         ; Total bytes to write
+    LOCAL SaveOk:DWORD            ; 1 only after the file has actually been written
+
+    mov SaveOk, 0
 
     ; Check if document has been modified
     invoke SendMessage, hEdit, EM_GETMODIFY, 0, 0
@@ -390,10 +393,12 @@ FileSave_SaveToFile:
     invoke CloseHandle, hFile
     invoke UpdateWindowTitle
     invoke UpdateMenuState
+    mov SaveOk, 1                 ; write completed - callers may proceed
 
 FileSave_Free:
     invoke HeapFree, hHeap, 0, pFileData
-    jmp FileSave_ReturnTrue       ; BUG: Should check for file creation failure
+    mov eax, SaveOk               ; 0 when CreateFile failed, 1 after a real write
+    ret
 
 FileSave_OutOfMemory:
     invoke MessageBox, hWnd, offset OutOfMemoryText, offset OutOfMemoryTitle, MB_OK or MB_ICONERROR
